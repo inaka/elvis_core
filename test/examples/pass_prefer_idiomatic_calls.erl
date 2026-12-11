@@ -1,76 +1,131 @@
 -module(pass_prefer_idiomatic_calls).
 
 -export([
-    alternatives/1,
-    other_calls/3,
-    other_arities/2,
-    idiomatic_alternatives/2,
-    iterators/3,
-    library_functions/4
+    alternative/3,
+    non_literal_argument/0,
+    conditional_map/3,
+    computed_arguments/2,
+    dynamic_calls/3,
+    computed_update/1,
+    dynamic_merges/2,
+    lookup_case/2,
+    returned_lookup/2,
+    bound_lookup/2,
+    computed_lookup/1,
+    string_arguments/2,
+    string_representations/0,
+    other_string_calls/2,
+    list_arguments/2,
+    mapping_callbacks/2,
+    mapping_clauses/1,
+    large_mappings/1,
+    computed_mapping_list/0
 ]).
 
-alternatives(Map) ->
-    _ = Map#{key => value},
-    _ = Map#{key := value},
-    _ = "left" =:= "right",
-    _ = "left" ++ "right",
-    _ = "text" =:= [],
-    _ = <<"text">> =:= <<>>,
-    [1] ++ [2].
+alternative(Key, Value, Map) ->
+    Map#{Key => Value}.
 
-other_calls(Module, Function, Map) ->
-    %% Function references and dynamic calls are outside the fixed call list.
+non_literal_argument() ->
+    maps:put(owner, path(), #{}).
+
+path() -> "/users".
+
+conditional_map(Source, Cached, Stored) ->
+    maps:put(
+        status,
+        ready,
+        case Source of
+            cache -> Cached;
+            disk -> Stored
+        end
+    ).
+
+computed_arguments(Map, List) ->
+    maps:put(key, value, maps:new()),
+    maps:put(length(List) + 1, value, Map),
+    maps:put({tag, List}, value, Map),
+    maps:put(key, #{nested => List}, Map),
+    maps:put(key, Map#{key => other}, Map).
+
+dynamic_calls(Module, Function, Map) ->
     _ = fun maps:put/3,
-    _ = Module:append([1], [2]),
-    _ = lists:Function([1], [2]),
-    maps:map(fun(_Key, Value) -> Value * 2 end, Map).
+    _ = Module:put(key, value, Map),
+    maps:Function(key, value, Map).
 
-other_arities(Left, Right) ->
-    _ = lists:append([Left, Right]),
-    _ = string:equal(Left, Right, true),
+computed_update(Map) ->
+    maps:update(key, path(), Map).
+
+dynamic_merges(Map, Other) ->
+    _ = maps:merge(Map, Other),
+    _ = maps:merge(Map, #{}),
+    _ = maps:merge(#{key => value}, Other),
+    _ = maps:merge(Map, #{key => path()}),
+    maps:merge(Map, #{key => Other}).
+
+lookup_case(Key, Map) ->
+    case maps:find(Key, Map) of
+        {ok, Value} -> Value;
+        error -> missing
+    end.
+
+returned_lookup(Key, Map) ->
+    {ok, _Value} = maps:find(Key, Map).
+
+bound_lookup(Key, Map) ->
+    Result = {ok, Value} = maps:find(Key, Map),
+    {Result, Value}.
+
+computed_lookup(Map) ->
+    {ok, Value} = maps:find(path(), Map),
+    Value.
+
+string_arguments(Left, Right) ->
+    _ = string:equal(Left, Right),
+    _ = string:equal("text", Right),
+    _ = string:is_empty(Left),
+    string:concat(path(), "suffix").
+
+string_representations() ->
+    _ = string:equal("a", <<"a">>),
+    _ = string:equal(["a"], "a"),
+    _ = string:equal(["a"], ["a"]),
+    _ = string:equal([$a | <<"b">>], "ab"),
+    _ = string:is_empty([[], <<>>]),
+    _ = string:is_empty([""]),
+    string:is_empty([<<"text">>]).
+
+other_string_calls(Left, Right) ->
+    _ = fun string:concat/2,
+    _ = string:equal(Left, Right, false),
     string:equal(Left, Right, true, nfc).
 
-idiomatic_alternatives(Map, List) ->
-    #{key := Value} = Map,
-    _ = Map#{key => Value},
-    _ = List =:= [],
-    _ =
-        case List of
-            [] -> empty;
-            [_ | _] -> non_empty
-        end,
-    _ = <<"text">>,
-    "text".
+list_arguments(Left, Right) ->
+    _ = lists:append(path(), Right),
+    _ = lists:append(Left, lists:reverse(Right)),
+    _ = lists:append([Left], Right),
+    lists:append([Left, Right]).
 
-%% Comprehension-based rewrites are outside the scope of this rule.
-iterators(Fun, Map, List) ->
-    _ = lists:map(Fun, List),
+mapping_callbacks(List, Callback) ->
     _ = lists:map(fun erlang:abs/1, List),
-    _ = lists:map(fun(Element) -> Element + 1 end, List),
-    _ = lists:filter(fun(Element) -> Element > 0 end, List),
-    _ = maps:map(fun(_Key, Value) -> Value * 2 end, Map),
-    _ = maps:from_list([{key, value}]),
-    maps:to_list(Map).
+    _ = lists:map(Callback, List),
+    lists:map(fun(X) -> abs(X) end, List).
 
-%% Preferences for other APIs or options belong outside this style rule.
-library_functions(Table, Map, List, Step) ->
-    %% Atom creation is checked by no_common_caveats_call.
-    _ = list_to_atom("text"),
-    _ = binary_to_atom(<<"text">>),
-    _ = binary_to_atom(<<"text">>, utf8),
-    %% Converting an existing atom to a binary is allowed.
-    _ = atom_to_binary(text),
-    _ = atom_to_binary(text, utf8),
-    _ = ets:lookup(Table, key),
-    _ = lists:foldl(fun({Key, Value}, Acc) -> Acc#{Key => Value} end, Map, [{key, value}]),
-    _ = lists:flatten(List),
-    _ = lists:reverse(List),
-    _ = hd(List),
-    _ = lists:nth(1, List),
-    _ = lists:zip([1], List),
-    _ = lists:seq(1, 3),
-    _ = lists:seq(1, 3, Step),
-    _ = string:lowercase("TEXT"),
-    _ = binary:encode_hex(<<"text">>),
-    _ = sets:new(),
-    sets:from_list(List).
+mapping_clauses(List) ->
+    _ = lists:map(fun({_, Value}) -> Value end, List),
+    _ = lists:map(fun(X) when is_integer(X) -> X + 1 end, List),
+    _ = lists:map(
+        fun
+            ({ok, Value}) -> Value;
+            ({error, _}) -> undefined
+        end,
+        List
+    ),
+    lists:map(fun(X) -> Value = abs(X), Value end, List).
+
+large_mappings(List) ->
+    _ = lists:map(fun(X) -> integer_to_list(abs(X), 16) end, List),
+    _ = lists:map(fun(X) -> #{id => X, status => pending} end, List),
+    lists:map(fun(X) -> <<X:16, 0:16>> end, List).
+
+computed_mapping_list() ->
+    lists:map(fun(X) -> X + 1 end, lists:seq(1, 3)).
