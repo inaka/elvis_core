@@ -44,6 +44,7 @@
     no_call/2,
     no_debug_call/2,
     no_common_caveats_call/2,
+    prefer_idiomatic_calls/2,
     no_nested_try_catch/2,
     atom_naming_convention/2,
     no_throw/2,
@@ -290,6 +291,8 @@ default(no_common_caveats_call) ->
                 {erlang, garbage_collect, 0}
             ]
     });
+default(prefer_idiomatic_calls) ->
+    elvis_rule:defmap(#{max_map_body_size => 5});
 default(atom_naming_convention) ->
     elvis_rule:defmap(#{
         regex => "^[a-z](_?[a-z0-9]+)*(_SUITE)?$",
@@ -1847,6 +1850,172 @@ no_common_caveats_call(Rule, ElvisConfig) ->
     DefaultFns = elvis_rule:option(caveat_functions, Rule),
     Msg = "the call to '~p:~p/~p' might have performance drawbacks or implicit behavior",
     no_call_common(Rule, ElvisConfig, DefaultFns, Msg).
+
+-spec prefer_idiomatic_calls(elvis_rule:t(), elvis_config:t()) -> [elvis_result:item()].
+prefer_idiomatic_calls(Rule, ElvisConfig) ->
+    MaxMapBodySize = elvis_rule:option(max_map_body_size, Rule),
+    {nodes_and_ancestors, Calls} = elvis_code:find(#{
+        of_types => [call],
+        inside => elvis_code:root(Rule, ElvisConfig),
+        traverse => all,
+        filtered_from => node_and_ancestors,
+        filtered_by => fun(Node) -> can_use_idiomatic_syntax(Node, MaxMapBodySize) end
+    }),
+    lists:filtermap(
+        fun({Call, _Ancestors}) ->
+            MFA = call_mfa(Call),
+            case get_alternative(MFA, ktn_code:content(Call)) of
+                false ->
+                    false;
+                Alternative ->
+                    {M, F, A} = MFA,
+                    {true,
+                        elvis_result:new_item(
+                            "prefer '~ts' over '~p:~p/~p'",
+                            [Alternative, M, F, A],
+                            #{node => Call}
+                        )}
+            end
+        end,
+        Calls
+    ).
+
+can_use_idiomatic_syntax({Call, Ancestors}, MaxMapBodySize) ->
+    Args = ktn_code:content(Call),
+    MFA = call_mfa(Call),
+    HasSimpleArgs =
+        case MFA of
+            {lists, map, 2} ->
+                [Fun, List] = Args,
+                is_simple_call_argument(List) andalso is_small_mapping_fun(Fun, MaxMapBodySize);
+            _ ->
+                lists:all(fun is_simple_call_argument/1, Args)
+        end,
+
+    IsntException =
+        case MFA of
+            {maps, find, 2} ->
+                is_discarded_lookup_match(Call, Ancestors);
+            {maps, merge, 2} ->
+                % Map updates need known fields from a non-empty literal right map.
+                [_, Right] = Args,
+                ktn_code:type(Right) =:= map andalso ktn_code:content(Right) =/= [];
+            {string, equal, 2} ->
+                % Strict equality requires the same flat representation on both sides.
+                [Left, Right] = Args,
+                case {ktn_code:type(Left), ktn_code:type(Right)} of
+                    {binary, binary} -> true;
+                    _ -> lists:all(fun is_flat_string_literal/1, Args)
+                end;
+            {string, is_empty, 1} ->
+                [String] = Args,
+                ktn_code:type(String) =:= binary orelse is_flat_string_literal(String);
+            _ ->
+                true
+        end,
+    HasSimpleArgs andalso IsntException.
+
+is_small_mapping_fun(
+    #{
+        type := 'fun',
+        content := [
+            #{
+                type := clause,
+                node_attrs := #{pattern := [#{type := var}], guards := []},
+                content := [Body]
+            }
+        ]
+    } = Fun,
+    MaxSize
+) ->
+    not is_simple_anonymous_function(Fun) andalso expression_size(Body) =< MaxSize;
+is_small_mapping_fun(_, _) ->
+    false.
+
+expression_size(Node) ->
+    {nodes, Nodes} = elvis_code:find(#{
+        of_types => undefined, inside => Node, traverse => all
+    }),
+    length(Nodes).
+
+% Map matching returns the map, so the lookup's tuple result must be discarded.
+is_discarded_lookup_match(
+    Call,
+    [
+        #{
+            type := match,
+            content := [
+                #{type := tuple, content := [Tag, Value]},
+                Call
+            ]
+        } = Match,
+        #{type := clause, content := Body}
+        | _
+    ]
+) ->
+    ktn_code:attr(value, Tag) =:= ok andalso ktn_code:type(Value) =:= var andalso
+        Match =/= lists:last(Body);
+is_discarded_lookup_match(_, _) ->
+    false.
+
+is_simple_call_argument(#{type := var}) ->
+    true;
+is_simple_call_argument(Node) ->
+    {nodes, Nodes} = elvis_code:find(#{of_types => undefined, inside => Node, traverse => all}),
+    lists:all(fun is_literal_argument_node/1, Nodes).
+
+is_literal_argument_node(#{type := op, attrs := #{operation := Op}, content := [Number]}) when
+    Op =:= '+'; Op =:= '-'
+->
+    lists:member(ktn_code:type(Number), [integer, float, char]);
+is_literal_argument_node(#{type := map, node_attrs := #{var := _}}) ->
+    false;
+is_literal_argument_node(Node) ->
+    lists:member(ktn_code:type(Node), [
+        atom,
+        integer,
+        float,
+        char,
+        string,
+        nil,
+        cons,
+        tuple,
+        map,
+        map_field_assoc,
+        binary,
+        binary_element,
+        default
+    ]).
+
+is_flat_string_literal(#{type := Type}) when Type =:= string; Type =:= nil ->
+    true;
+is_flat_string_literal(#{type := cons, content := [Head, Tail]}) ->
+    lists:member(ktn_code:type(Head), [integer, char]) andalso is_flat_string_literal(Tail);
+is_flat_string_literal(_) ->
+    false.
+
+get_alternative({maps, put, 3}, _Args) ->
+    "Map#{Key => Value}";
+get_alternative({maps, update, 3}, _Args) ->
+    "Map#{Key := Value}";
+get_alternative({maps, find, 2}, _Args) ->
+    "#{Key := Value} = Map";
+get_alternative({maps, merge, 2}, _Args) ->
+    "Map#{Key => Value}";
+get_alternative({string, equal, 2}, _Args) ->
+    "Left =:= Right";
+get_alternative({string, concat, 2}, _Args) ->
+    "Left ++ Right";
+get_alternative({lists, append, 2}, _Args) ->
+    "Left ++ Right";
+get_alternative({lists, map, 2}, _Args) ->
+    "[Expression || Element <- List]";
+get_alternative({string, is_empty, 1}, [#{type := binary}]) ->
+    "String =:= <<>>";
+get_alternative({string, is_empty, 1}, _Args) ->
+    "String =:= []";
+get_alternative(_, _) ->
+    false.
 
 -spec node_line_limits(ktn_code:tree_node()) -> {Min :: integer(), Max :: integer()}.
 node_line_limits(FunctionNode) ->
@@ -3930,18 +4099,15 @@ no_call_common(Rule, ElvisConfig, NoCallFuns, Msg) ->
         filtered_by =>
             fun(CallNode) ->
                 is_in_call_list(CallNode, NoCallFuns)
-            end
+            end,
+        traverse => all
     }),
 
     lists:map(
         fun(CallNode) ->
             {M, F, A} = call_mfa(CallNode),
 
-            elvis_result:new_item(
-                Msg,
-                [M, F, A],
-                #{node => CallNode}
-            )
+            elvis_result:new_item(Msg, [M, F, A], #{node => CallNode})
         end,
         CallNodes
     ).
