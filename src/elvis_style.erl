@@ -40,6 +40,7 @@
     max_function_length/2,
     max_function_clause_length/2,
     max_record_fields/2,
+    max_native_record_fields/2,
     max_map_type_keys/2,
     no_call/2,
     no_debug_call/2,
@@ -245,6 +246,10 @@ default(max_function_clause_length) ->
         count_whitespace => false
     });
 default(max_record_fields) ->
+    elvis_rule:defmap(#{
+        max_fields => 25
+    });
+default(max_native_record_fields) ->
     elvis_rule:defmap(#{
         max_fields => 25
     });
@@ -1728,19 +1733,36 @@ big_functions(
 
 -spec max_record_fields(elvis_rule:t(), elvis_config:t()) -> [elvis_result:item()].
 max_record_fields(Rule, ElvisConfig) ->
+    max_fields_on_records(
+        record_attr,
+        "record ~p has ~p fields, which is higher than the configured limit",
+        Rule,
+        ElvisConfig
+    ).
+
+-spec max_native_record_fields(elvis_rule:t(), elvis_config:t()) -> [elvis_result:item()].
+max_native_record_fields(Rule, ElvisConfig) ->
+    max_fields_on_records(
+        native_record,
+        "native record ~p has ~p fields, which is higher than the configured limit",
+        Rule,
+        ElvisConfig
+    ).
+
+max_fields_on_records(NodeType, Message, Rule, ElvisConfig) ->
     Root = elvis_code:root(Rule, ElvisConfig),
 
     MaxFields = elvis_rule:option(max_fields, Rule),
 
     {nodes, RecordNodes} =
         elvis_code:find(#{
-            of_types => [record_attr],
+            of_types => [NodeType],
             inside => Root
         }),
 
     [
         elvis_result:new_item(
-            "record ~p has ~p fields, which is higher than the configured limit",
+            Message,
             [ktn_code:attr(name, RecordNode), FieldCount],
             #{node => RecordNode, limit => MaxFields}
         )
