@@ -96,6 +96,7 @@
     verify_elvis_attr_max_anonymous_function_length/1,
     verify_elvis_attr_max_function_length/1,
     verify_elvis_attr_max_record_fields/1,
+    verify_elvis_attr_max_native_record_fields/1,
     verify_elvis_attr_max_map_type_keys/1,
     verify_elvis_attr_max_module_length/1,
     verify_elvis_attr_module_naming_convention/1,
@@ -132,7 +133,10 @@
 -endif.
 
 -if(?OTP_RELEASE >= 29).
--export([verify_state_record_and_type_otp29/1]).
+-export([
+    verify_state_record_and_type_otp29/1,
+    verify_max_native_record_fields/1
+]).
 -endif.
 
 %% Non-rule
@@ -1999,6 +2003,45 @@ verify_max_record_fields(Config) ->
 
     {comment, ""}.
 
+-if(?OTP_RELEASE >= 29).
+verify_max_native_record_fields(Config) ->
+    Ext = proplists:get_value(test_file_ext, Config, "erl"),
+
+    PathFail = "fail_max_native_record_fields." ++ Ext,
+
+    [_, _, _, _, _] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{max_fields => 1}, PathFail
+        ),
+
+    [_, _, _, _] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{max_fields => 2}, PathFail
+        ),
+
+    [_, _, _] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{max_fields => 3}, PathFail
+        ),
+
+    [_, _] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{max_fields => 6}, PathFail
+        ),
+
+    [_] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{}, PathFail
+        ),
+
+    [] =
+        elvis_test_utils:elvis_core_apply_rule(
+            Config, elvis_style, max_native_record_fields, #{max_fields => 30}, PathFail
+        ),
+
+    {comment, ""}.
+-endif.
+
 verify_max_map_type_keys(Config) ->
     Ext = proplists:get_value(test_file_ext, Config, "erl"),
 
@@ -3430,6 +3473,9 @@ verify_elvis_attr_max_module_length(Config) ->
 
 verify_elvis_attr_max_record_fields(Config) ->
     verify_elvis_attr(Config, "pass_max_record_fields_elvis_attr").
+
+verify_elvis_attr_max_native_record_fields(Config) ->
+    verify_elvis_attr(Config, "pass_max_native_record_fields_elvis_attr").
 
 verify_elvis_attr_max_map_type_keys(Config) ->
     verify_elvis_attr(Config, "pass_max_map_type_keys_elvis_attr").
